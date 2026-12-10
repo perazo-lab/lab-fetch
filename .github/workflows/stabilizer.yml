@@ -1,0 +1,71 @@
+name: stabilizer
+# 12/8 開発部：安定板を付けたレースかを公式のレースページから取る（名鑑の「荒れた水面」を安定板あり・なしに分けるため）
+# 取るレースはデータの置き場の data/stabilizer/targets.csv。結果は data/stabilizer/flags.csv（表示の有無と確かめ用の短い文字だけ）
+# 取得の決まり：robots.txt、間は3.5秒、エラーで止める（スクリプトの中）。展示の取得（before-all）と同時には動かない
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "probe＝最初の確かめ（15レース）／run＝本番（続きを最大3回×1,400ページ）"
+        required: true
+        default: "probe"
+      page:
+        description: "本番で見るページ（beforeinfo か raceresult）"
+        required: false
+        default: "beforeinfo"
+concurrency:
+  group: before-all
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix:
+        part: [1, 2, 3]
+    steps:
+      - name: skip extra parts in probe
+        if: github.event.inputs.mode == 'probe' && matrix.part != 1
+        run: echo "probe は1回だけ"
+      - uses: actions/checkout@v4
+        if: github.event.inputs.mode == 'run' || matrix.part == 1
+        with:
+          repository: ${{ secrets.LAB_REPO }}
+          token: ${{ secrets.KYOTEI_LAB_TOKEN }}
+          path: lab
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /data/stabilizer/
+      - uses: actions/setup-python@v5
+        if: github.event.inputs.mode == 'run' || matrix.part == 1
+        with:
+          python-version: "3.12"
+      - if: github.event.inputs.mode == 'run' || matrix.part == 1
+        run: pip install pandas
+      - name: fetch
+        if: github.event.inputs.mode == 'run' || matrix.part == 1
+        working-directory: lab
+        timeout-minutes: 330
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          PAGE: ${{ github.event.inputs.page }}
+        run: |
+          [[ "$PAGE" =~ ^(beforeinfo|raceresult)$ ]] || { echo "page の形が違う"; exit 1; }
+          if [ "$MODE" = "probe" ]; then
+            python scripts/fetch_stabilizer.py --probe 15
+          else
+            python scripts/fetch_stabilizer.py --pages 1400 --page "$PAGE"
+          fi
+      - name: commit to lab
+        if: always() && (github.event.inputs.mode == 'run' || matrix.part == 1)
+        working-directory: lab
+        run: |
+          git config user.name "lab-fetch"; git config user.email "fetch@users.noreply.github.com"
+          git add data/stabilizer/flags.csv 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -qm "data: stabilizer flags"
+          for i in 1 2 3 4 5; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; git rebase --abort 2>/dev/null; sleep $((i*20)); done
+          exit 1
