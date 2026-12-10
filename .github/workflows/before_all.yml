@@ -1,0 +1,62 @@
+name: before-all
+# 12/6 開発部：全レースの直前情報（展示ST・展示の進入・展示タイム・チルト・体重・部品・プロペラ・天候）をためる
+# 置き場所：公開の lab-fetch（12/10〜。データの置き場の名前は Secret LAB_REPO）の .github/workflows/before_all.yml。データは非公開の kyotei-lab に直接書く（Secret KYOTEI_LAB_TOKEN）
+# 取ったものは kyotei-lab の data/csv/beforeinfo_YYYY.csv.gz と data/fetch_log/beforeinfo.csv だけ。この公開リポジトリには何も置かない（56の線）
+# 取得の決まり：robots.txt、間は3.5秒、エラーで止める（スクリプトの中）。同時に1本だけ（concurrency）
+on:
+  schedule:
+    - cron: "17 20 * * *"   # 毎朝 5:17 JST：昨日の全レース＋取りこぼしの取り直し
+    - cron: "41 7 * * *"    # 毎日 16:41 JST：過去の分（2025-01 まで、新しい日から、1回 1,200 ページまで＝約4時間）
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "その日だけ取る（YYYY-MM-DD）。空なら時刻で決まる動き"
+        required: false
+concurrency:
+  group: before-all
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.LAB_REPO }}
+          token: ${{ secrets.KYOTEI_LAB_TOKEN }}
+          path: lab
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /data/raw/B/
+            /data/csv/beforeinfo_*.csv.gz
+            /data/fetch_log/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install lhafile pandas numpy
+      - name: fetch
+        working-directory: lab
+        timeout-minutes: 300
+        env:
+          DATE: ${{ github.event.inputs.date }}
+          SCHED: ${{ github.event.schedule }}
+        run: |
+          if [ -n "$DATE" ]; then
+            [[ "$DATE" =~ ^20[0-9]{2}-[01][0-9]-[0-3][0-9]$ ]] || { echo "日付の形が違う"; exit 1; }
+            python scripts/fetch_before_all.py "$DATE"
+          elif [ "$SCHED" = "41 7 * * *" ]; then
+            python scripts/fetch_before_all.py --back 2025-01-01 --pages 1200
+          else
+            python scripts/fetch_before_all.py
+          fi
+      - name: commit to kyotei-lab
+        if: always()
+        working-directory: lab
+        run: |
+          git config user.name "lab-fetch"; git config user.email "fetch@users.noreply.github.com"
+          git add data/csv/beforeinfo_*.csv.gz data/fetch_log/beforeinfo.csv 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -qm "data: beforeinfo (all races)"
+          for i in 1 2 3 4 5; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; git rebase --abort 2>/dev/null; sleep $((i*20)); done
+          exit 1
