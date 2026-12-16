@@ -69,7 +69,8 @@ jobs:
         working-directory: lab
         run: |
           git config user.name "perazo-fetch"; git config user.email "fetch@users.noreply.github.com"
-          git add data/odds3t_am data/odds3t data/odds_log 2>/dev/null || true
+          # 12/17 直し：無い置き場が1つでも混ざると git add が丸ごと取りやめになるので、置き場ごとに分ける
+          for p in data/odds3t data/odds_log data/odds3t_am; do [ -e "$p" ] && git add "$p" || true; done
           git diff --cached --quiet && exit 0
           git commit -qm "data: odds3t"
           for i in 1 2 3 4 5; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; git rebase --abort 2>/dev/null; sleep $((i*20)); done
