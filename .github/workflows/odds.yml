@@ -1,0 +1,76 @@
+name: odds
+# 12/11 開発部：3連単オッズを2つの時点で取る（R42 朝の時点・段6 夜の確定オッズ）
+# 置き場所：perazo-lab の公開の取得用リポジトリの .github/workflows/odds.yml
+# 書き込み先のリポジトリ名は Secret LAB_REPO、鍵は Secret LAB_TOKEN（before_all.yml と同じ。名前は出さない）
+# 取ったものは書き込み先の data/odds3t_am/・data/odds3t/・data/odds_log/ だけ。この公開リポジトリには何も置かない（56の線）
+# 取得の決まり：robots.txt、間は3.5秒、エラーでその日は止める（scripts/fetch_odds.py の中）。展示・安定板の取得と同時には動かない（同じ concurrency）
+# 公式から取り下げを求められたらすぐ止める：Actions の画面で odds を Disable
+on:
+  schedule:
+    - cron: "15 23 * * *"   # 毎朝 8:15 JST：朝の時点（締切まで10分以上あるレース。番組表は today.yml が4時〜7時台に入れる）
+    - cron: "15 0 * * *"    # 毎朝 9:15 JST：8:15に番組表が無くて取れなかった日の取り直し（済んだ日は何もしない）
+    - cron: "30 13 * * *"   # 毎日 22:30 JST：確定オッズ（昨日の残り＋今日）
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "am（朝の時点）か final（確定オッズ）"
+        required: true
+        default: "final"
+      date:
+        description: "その日だけ取る（YYYY-MM-DD）。空なら今日"
+        required: false
+concurrency:
+  group: before-all
+  cancel-in-progress: false
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ secrets.LAB_REPO }}
+          token: ${{ secrets.LAB_TOKEN }}
+          path: lab
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /data/raw/B/
+            /data/odds_log/
+            /data/odds3t/
+            /data/odds3t_am/
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install lhafile
+      - name: fetch
+        working-directory: lab
+        timeout-minutes: 150
+        env:
+          MODE: ${{ github.event.inputs.mode }}
+          DATE: ${{ github.event.inputs.date }}
+          SCHED: ${{ github.event.schedule }}
+        run: |
+          if [ -n "$MODE" ]; then
+            [[ "$MODE" =~ ^(am|final)$ ]] || { echo "mode の形が違う"; exit 1; }
+            if [ -n "$DATE" ]; then
+              [[ "$DATE" =~ ^20[0-9]{2}-[01][0-9]-[0-3][0-9]$ ]] || { echo "日付の形が違う"; exit 1; }
+              python scripts/fetch_odds.py "$MODE" "$DATE"
+            else
+              python scripts/fetch_odds.py "$MODE"
+            fi
+          elif [ "$SCHED" = "15 23 * * *" ] || [ "$SCHED" = "15 0 * * *" ]; then
+            python scripts/fetch_odds.py am
+          else
+            python scripts/fetch_odds.py final --catchup
+          fi
+      - name: commit
+        if: always()
+        working-directory: lab
+        run: |
+          git config user.name "perazo-fetch"; git config user.email "fetch@users.noreply.github.com"
+          git add data/odds3t_am data/odds3t data/odds_log 2>/dev/null || true
+          git diff --cached --quiet && exit 0
+          git commit -qm "data: odds3t"
+          for i in 1 2 3 4 5; do git pull -q --rebase origin main && git push -q origin HEAD:main && exit 0; git rebase --abort 2>/dev/null; sleep $((i*20)); done
+          exit 1
